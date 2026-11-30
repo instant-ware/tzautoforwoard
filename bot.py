@@ -1,32 +1,10 @@
 #!/usr/bin/env python3
-# ============================================================
-# TZSMX AUTO FILE FORWARDER
-# INSTANTWARE Edition | Single-file Telegram controller
-#
-# Install:
-#   python -m pip install -U "telethon>=1.45.0,<2.0"
-#
-# Run:
-#   python TZSMX.py
-#
-# Credentials:
-#   Configure BOT_TOKEN, API_ID, API_HASH, ADMIN_ID and SESSION_STRING
-#   as hosting environment variables.
-#
-# IMPORTANT:
-#   - Revoke any bot token that has been exposed.
-#   - Use only with channels/files you own or are authorized to
-#     redistribute. Do not use this tool to conceal another
-#     creator's ownership or attribution.
-#   - Telegram permissions, rate limits and file-size limits apply.
-# ============================================================
+# TZSMX AUTO FILE FORWARDER | INSTANTWARE Edition
+# Render Background Worker entry point. Configure credentials as environment variables.
 
 import os
-import re
-import sys
 import json
 import html
-import time
 import asyncio
 import logging
 import tempfile
@@ -36,33 +14,17 @@ from typing import Optional
 from telethon import TelegramClient, events, utils, Button
 from telethon.sessions import StringSession
 from telethon.errors import FloodWaitError, RPCError
-from telethon.tl.types import (
-    MessageMediaDocument,
-    MessageMediaPhoto,
-)
+from telethon.tl.types import MessageMediaDocument, MessageMediaPhoto
 
 APP_NAME = "TZSMX AUTO FILE FORWARDER"
-CONFIG_PATH = Path("tzsmx_config.json")
-STATE_PATH = Path("tzsmx_state.json")
-USER_SESSION = "tzsmx_user_session"
-BOT_SESSION = "tzsmx_control_bot"
+STATE_PATH = Path(os.getenv("STATE_FILE", "tzsmx_state.json"))
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)s | %(message)s",
-)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 log = logging.getLogger("tzsmx")
 
 CONFIG = {}
-STATE = {
-    "source": None,
-    "destination": None,
-    "running": False,
-    "paused": False,
-    "processed": [],
-    "rights_confirmed": False,
-}
-
+STATE = {"source": None, "destination": None, "running": False, "paused": False,
+         "processed": [], "rights_confirmed": False}
 user_client: Optional[TelegramClient] = None
 bot_client: Optional[TelegramClient] = None
 forward_task: Optional[asyncio.Task] = None
@@ -85,113 +47,71 @@ def load_json(path: Path, fallback: dict) -> dict:
 
 
 def save_json(path: Path, data: dict) -> None:
-    temp = path.with_suffix(path.suffix + ".tmp")
-    with temp.open("w", encoding="utf-8") as f:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
-    temp.replace(path)
+    tmp.replace(path)
 
 
-def load_state() -> None:
-    global STATE
-    saved = load_json(STATE_PATH, STATE)
-    STATE.update(saved)
+def load_state():
+    STATE.update(load_json(STATE_PATH, STATE))
     STATE["processed"] = list(STATE.get("processed", []))
 
 
-def save_state() -> None:
-    # Keep the on-disk dedupe list bounded.
+def save_state():
     STATE["processed"] = STATE["processed"][-10000:]
     save_json(STATE_PATH, STATE)
 
 
-# ============================================================
-# ONE-TIME SETUP: Put your NEW credentials here once.
-# After saving this file, you do not need to enter them each run.
-# ============================================================
-BOT_TOKEN = "9205138253:AAHZLT7TrQG4pEGjMJ6bBEUH3gbN3UAHS3c"
-API_ID_VALUE = "35701179"
-API_HASH_VALUE = "7c157ece9ec3fb07fa148d5f6c0f5f9d"
-ADMIN_ID_VALUE = "8230900070"
-SESSION_STRING_VALUE = "1BVtsOLoBu5OexS3OeRtiy_uzvoEObsX8T_x8HMeG_TBrCvR7YQMrWQ0yzPM-pzZYNJ-wI1PaeEAXjehQhiHYvgnmLE6suCPpyIY6Vvgto3jXYkmDhPsfwPhv9f1mU5vpRpeUvuvGMiYLwoUYtePPD_mj7fL8kUgBxYfCOQRjzZa0DC-lSmZ4NuU-A1im4Ai8c9zoAjHG-8-gcEe5kg72EsGPFD8NbnsLEBirM7fiT9ehGjf77ZpnzRuPKseJ0c2K7TsJwi2TJuNcPO20lprxKavSuFwAgRfRUlVwNHAv0zG6cEwTckj9b6TRPG0tTRFAEF6BYtg62xZGFWv-svbzgCG9jCeUn5w="
-
-
-def setup_config() -> None:
+def setup_config():
     global CONFIG, admin_id
-
-    missing = []
-    if not API_ID_VALUE.isdigit():
-        missing.append("API_ID")
-    if not API_HASH_VALUE or API_HASH_VALUE == "PASTE_API_HASH_HERE":
-        missing.append("API_HASH")
-    if not ADMIN_ID_VALUE.isdigit():
-        missing.append("ADMIN_ID")
-    if not BOT_TOKEN or BOT_TOKEN == "PASTE_YOUR_NEW_BOT_TOKEN_HERE" or ":" not in BOT_TOKEN:
-        missing.append("BOT_TOKEN")
-    if not SESSION_STRING_VALUE or SESSION_STRING_VALUE == "PASTE_YOUR_NEW_SESSION_STRING_HERE":
-        missing.append("SESSION_STRING")
-
+    names = ("BOT_TOKEN", "API_ID", "API_HASH", "ADMIN_ID", "SESSION_STRING")
+    values = {name: os.getenv(name, "").strip() for name in names}
+    missing = [name for name, value in values.items() if not value]
     if missing:
-        raise SystemExit(
-            "Hosting configuration missing: " + ", ".join(missing) +
-            ". Open bot.py and fill the one-time setup values near the top of the file."
-        )
+        raise SystemExit("Missing Render Environment Variables: " + ", ".join(missing))
+    try:
+        api_id = int(values["API_ID"])
+        admin_id = int(values["ADMIN_ID"])
+    except ValueError:
+        raise SystemExit("API_ID and ADMIN_ID must contain numbers.")
+    if ":" not in values["BOT_TOKEN"]:
+        raise SystemExit("BOT_TOKEN format is invalid.")
+    CONFIG = {"api_id": api_id, "api_hash": values["API_HASH"],
+              "admin_id": admin_id, "bot_token": values["BOT_TOKEN"],
+              "session_string": values["SESSION_STRING"]}
 
-    CONFIG = {
-        "api_id": int(API_ID_VALUE),
-        "api_hash": API_HASH_VALUE,
-        "admin_id": int(ADMIN_ID_VALUE),
-    }
-    admin_id = int(ADMIN_ID_VALUE)
 
-
-def is_admin(event) -> bool:
+def is_admin(event):
     sender = getattr(event, "sender_id", None)
     return sender is not None and int(sender) == int(admin_id)
 
 
 def file_details(message):
-    """Return (filename, size_bytes, extension_type) for supported media."""
     media = message.media
     if not isinstance(media, (MessageMediaDocument, MessageMediaPhoto)):
         return None
-
     if isinstance(media, MessageMediaPhoto):
         return ("photo.jpg", 0, "PHOTO")
-
     doc = media.document
     size = int(getattr(doc, "size", 0) or 0)
-    filename = None
-
-    for attr in getattr(doc, "attributes", []):
-        name = getattr(attr, "file_name", None)
-        if name:
-            filename = name
-            break
-
+    filename = next((getattr(a, "file_name", None) for a in getattr(doc, "attributes", [])
+                     if getattr(a, "file_name", None)), None)
     if not filename:
         mime = (getattr(doc, "mime_type", "") or "").lower()
-        guessed = {
-            "application/pdf": "document.pdf",
-            "video/mp4": "video.mp4",
-            "audio/mpeg": "audio.mp3",
-            "application/zip": "archive.zip",
-        }
-        filename = guessed.get(mime, "telegram_file.bin")
-
+        filename = {"application/pdf": "document.pdf", "video/mp4": "video.mp4",
+                    "audio/mpeg": "audio.mp3", "application/zip": "archive.zip"}.get(mime, "telegram_file.bin")
     ext = Path(filename).suffix.lower().lstrip(".")
-    kind_map = {
-        "py": "PY", "php": "PHP", "html": "HTML", "htm": "HTML",
-        "apk": "APK", "js": "JS", "css": "CSS", "json": "JSON",
-        "zip": "ZIP", "rar": "RAR", "7z": "7Z", "txt": "TXT",
-        "pdf": "PDF", "mp4": "MP4", "mkv": "MKV", "mp3": "MP3",
-        "jpg": "JPG", "jpeg": "JPEG", "png": "PNG", "gif": "GIF",
-        "doc": "DOC", "docx": "DOCX", "xls": "XLS", "xlsx": "XLSX",
-    }
-    kind = kind_map.get(ext, ext.upper() if ext else "FILE")
-    return filename, size, kind
+    kinds = {"py":"PY", "php":"PHP", "html":"HTML", "htm":"HTML", "apk":"APK",
+             "js":"JS", "css":"CSS", "json":"JSON", "zip":"ZIP", "rar":"RAR",
+             "7z":"7Z", "txt":"TXT", "pdf":"PDF", "mp4":"MP4", "mkv":"MKV",
+             "mp3":"MP3", "jpg":"JPG", "jpeg":"JPEG", "png":"PNG", "gif":"GIF",
+             "doc":"DOC", "docx":"DOCX", "xls":"XLS", "xlsx":"XLSX"}
+    return filename, size, kinds.get(ext, ext.upper() if ext else "FILE")
 
 
-def human_size(size: int) -> str:
+def human_size(size):
     if size <= 0:
         return "Unknown"
     value = float(size)
@@ -202,24 +122,29 @@ def human_size(size: int) -> str:
     return f"{value:.1f} TB"
 
 
-def build_caption(filename: str, size: int, kind: str) -> str:
-    # New caption is generated consistently for each processed file.
-    safe_name = html.escape(filename)
-    size_text = html.escape(human_size(size))
-    safe_kind = html.escape(kind)
-    return (
-        f"🐍 <b>{safe_name}</b>\n"
-        "────────────────────\n"
-        f"📦 Size: {size_text}    🏷️ Type: {safe_kind}\n"
-        "<blockquote>✨ ᴇxᴄʟᴜsɪᴠᴇ ᴏɴ ᴛᴢ ғʀᴇᴇ ғɪʟᴇ</blockquote>"
-    )
+def source_attribution(message):
+    """Keep source attribution visible when media is re-uploaded."""
+    chat = getattr(message, "chat", None)
+    title = getattr(chat, "title", None) or getattr(chat, "username", None) or "Original Telegram source"
+    username = getattr(chat, "username", None)
+    if username:
+        return f"https://t.me/{username}/{message.id}"
+    return title
 
 
-def processed_key(source_id: int, message_id: int) -> str:
+def build_caption(filename, size, kind, attribution):
+    return (f"🐍 <b>{html.escape(filename)}</b>\n"
+            "────────────────────\n"
+            f"📦 Size: {html.escape(human_size(size))}    🏷️ Type: {html.escape(kind)}\n"
+            f"🔗 Source: {html.escape(attribution)}\n"
+            "<blockquote>✨ TZSMX AUTO FILE FORWARDER</blockquote>")
+
+
+def processed_key(source_id, message_id):
     return f"{source_id}:{message_id}"
 
 
-async def admin_send(text: str, **kwargs):
+async def admin_send(text, **kwargs):
     if bot_client:
         try:
             await bot_client.send_message(admin_id, text, **kwargs)
@@ -232,62 +157,35 @@ async def wait_if_paused():
         await asyncio.sleep(1)
 
 
-async def send_media_copy(message, destination, notify=True) -> bool:
-    """
-    Re-upload media with a fresh caption. This removes Telegram's
-    forwarded-message header only for material the admin is authorized
-    to copy and redistribute. Source ownership/attribution must not be
-    misrepresented; use this only for your own/authorized material.
-    """
+async def send_media_copy(message, destination, notify=True):
     details = file_details(message)
     if not details:
         return False
-
     filename, size, kind = details
-    caption = build_caption(filename, size, kind)
+    caption = build_caption(filename, size, kind, source_attribution(message))
     temp_path = None
-
     try:
         await wait_if_paused()
         if not STATE.get("running"):
             return False
-
-        suffix = Path(filename).suffix or ".bin"
-        fd, temp_path = tempfile.mkstemp(prefix="tzsmx_", suffix=suffix)
+        fd, temp_path = tempfile.mkstemp(prefix="tzsmx_", suffix=Path(filename).suffix or ".bin")
         os.close(fd)
-
         await user_client.download_media(message, file=temp_path)
         if not os.path.exists(temp_path) or os.path.getsize(temp_path) == 0:
             raise RuntimeError("Downloaded file is empty or unavailable.")
-
-        await user_client.send_file(
-            entity=destination,
-            file=temp_path,
-            caption=caption,
-            parse_mode="html",
-            force_document=True,
-        )
-
+        await user_client.send_file(destination, temp_path, caption=caption,
+                                    parse_mode="html", force_document=True)
         key = processed_key(message.chat_id, message.id)
         if key not in STATE["processed"]:
             STATE["processed"].append(key)
             save_state()
-
         log.info("Copied %s (%s)", filename, human_size(size))
         if notify:
-            await admin_send(
-                "✅ File processed\n"
-                f"📄 {filename}\n"
-                f"📦 {human_size(size)} | 🏷️ {kind}"
-            )
+            await admin_send(f"✅ File processed\n📄 {filename}\n📦 {human_size(size)} | 🏷️ {kind}")
         return True
-
     except FloodWaitError as exc:
-        log.warning("Telegram FloodWait: sleeping %s seconds", exc.seconds)
-        await admin_send(
-            f"⏳ Telegram requested a wait of {exc.seconds} seconds. "
-            "Processing will resume afterward."
-        )
+        log.warning("Telegram FloodWait: %s seconds", exc.seconds)
+        await admin_send(f"⏳ Telegram requested a wait of {exc.seconds} seconds.")
         await asyncio.sleep(exc.seconds + 1)
         return False
     except (RPCError, OSError, RuntimeError) as exc:
@@ -307,133 +205,77 @@ async def send_media_copy(message, destination, notify=True) -> bool:
 
 
 async def live_file_handler(event):
-    if not STATE.get("running"):
+    if not STATE.get("running") or not file_details(event.message):
         return
-    message = event.message
-    if not file_details(message):
-        return
-    source = STATE.get("source")
-    destination = STATE.get("destination")
-    if not source or not destination:
-        return
-
-    key = processed_key(message.chat_id, message.id)
+    key = processed_key(event.message.chat_id, event.message.id)
     if key in STATE["processed"]:
         return
-
-    # Serialize live and backfill processing to avoid duplicate sends.
     async with runtime_lock:
         if key in STATE["processed"] or not STATE.get("running"):
             return
         try:
-            dest_entity = await user_client.get_entity(destination)
-            await send_media_copy(message, dest_entity)
+            destination = await user_client.get_entity(STATE["destination"])
+            await send_media_copy(event.message, destination)
         except Exception as exc:
             log.exception("Live handler failed")
             await admin_send(f"❌ Live processing error: {exc}")
 
 
 async def backfill_worker():
-    scanned = 0
-    copied = 0
+    scanned = copied = 0
     try:
-        source_ref = STATE.get("source")
-        destination_ref = STATE.get("destination")
-        if not source_ref or not destination_ref:
-            raise RuntimeError("Set both source and destination first.")
-
-        # Resolve channel entities with the logged-in USER client, never the bot client.
-        source = await user_client.get_entity(source_ref)
-        destination = await user_client.get_entity(destination_ref)
-
-        await admin_send(
-            "🚀 Backfill started.\n"
-            "Old media will be processed oldest-first. "
-            "New arrivals are monitored at the same time."
-        )
-
+        source = await user_client.get_entity(STATE["source"])
+        destination = await user_client.get_entity(STATE["destination"])
+        await admin_send("🚀 Backfill started. Old media is scanned oldest-first; new arrivals are monitored.")
         async for message in user_client.iter_messages(source, reverse=True):
             if not STATE.get("running"):
                 break
             await wait_if_paused()
-            if not STATE.get("running"):
-                break
-            if not file_details(message):
+            if not STATE.get("running") or not file_details(message):
                 continue
-
             scanned += 1
             key = processed_key(message.chat_id, message.id)
             if key in STATE["processed"]:
                 continue
-
             async with runtime_lock:
                 if key in STATE["processed"] or not STATE.get("running"):
                     continue
                 ok = await send_media_copy(message, destination, notify=False)
-            if ok:
-                copied += 1
-
-            await asyncio.sleep(1.0)
+            copied += int(ok)
+            await asyncio.sleep(1)
             if scanned % 25 == 0:
                 await admin_send(f"📊 Progress\nScanned: {scanned}\nCopied: {copied}")
-
         if STATE.get("running"):
-            await admin_send(
-                "✅ Old-file scan finished.\n"
-                f"Scanned: {scanned}\nCopied: {copied}\n"
-                "Live monitoring remains active."
-            )
+            await admin_send(f"✅ Old-file scan finished.\nScanned: {scanned}\nCopied: {copied}\nLive monitoring remains active.")
         else:
             await admin_send(f"⏹️ Task stopped.\nScanned: {scanned}\nCopied: {copied}")
-
     except asyncio.CancelledError:
-        log.warning("Backfill task was cancelled")
         raise
     except Exception as exc:
         log.exception("Backfill failed")
-        STATE["running"] = False
-        STATE["paused"] = False
-        await admin_send(f"❌ Backfill failed: {exc}\nTask has been stopped. Check hosting logs.")
+        STATE["running"] = STATE["paused"] = False
+        await admin_send(f"❌ Backfill failed: {exc}\nTask stopped. Check Render logs.")
     finally:
         save_state()
 
 
-def help_text() -> str:
-    return (
-        f"💎 <b>{APP_NAME}</b>\n"
-        "INSTANTWARE Edition\n\n"
-        "নিচের Inline Button দিয়ে বট পরিচালনা করুন।\n"
-        "প্রথমে Source ও Destination সেট করুন, তারপর /rights দিয়ে অনুমতি নিশ্চিত করুন।"
-    )
+def help_text():
+    return (f"💎 <b>{APP_NAME}</b>\nINSTANTWARE Edition\n\n"
+            "নিচের Inline Button দিয়ে বট পরিচালনা করুন। প্রথমে Source ও Destination সেট করুন, "
+            "তারপর Confirm File Rights চাপুন। শুধু নিজের বা অনুমতিপ্রাপ্ত ফাইল ব্যবহার করুন।")
 
 
 def main_keyboard():
-    """Color-coded inline control panel (Telegram-supported styles)."""
     return [
-        [
-            Button.inline("📥 Set Source", b"set_source", style="primary"),
-            Button.inline("📤 Set Destination", b"set_dest", style="primary"),
-        ],
-        [
-            Button.inline("🚀 Start Forward", b"start", style="success"),
-            Button.inline("⏸ Pause", b"pause", style="primary"),
-        ],
-        [
-            Button.inline("▶️ Resume", b"resume", style="success"),
-            Button.inline("⏹ Stop", b"stop", style="danger"),
-        ],
-        [
-            Button.inline("📊 Live Status", b"status", style="primary"),
-            Button.inline("⚙️ Configuration", b"show", style="primary"),
-        ],
-        [
-            Button.inline("✅ Confirm File Rights", b"rights", style="success"),
-            Button.inline("ℹ️ Help", b"help"),
-        ],
+        [Button.inline("📥 Set Source", b"set_source", style="primary"), Button.inline("📤 Set Destination", b"set_dest", style="primary")],
+        [Button.inline("🚀 Start Forward", b"start", style="success"), Button.inline("⏸ Pause", b"pause", style="primary")],
+        [Button.inline("▶️ Resume", b"resume", style="success"), Button.inline("⏹ Stop", b"stop", style="danger")],
+        [Button.inline("📊 Live Status", b"status", style="primary"), Button.inline("⚙️ Configuration", b"show", style="primary")],
+        [Button.inline("✅ Confirm File Rights", b"rights", style="success"), Button.inline("ℹ️ Help", b"help")],
     ]
 
 
-async def resolve_and_save(which: str, value: str):
+async def resolve_and_save(which, value):
     entity = await user_client.get_entity(value)
     entity_id = int(utils.get_peer_id(entity))
     title = getattr(entity, "title", None) or getattr(entity, "username", None) or str(entity_id)
@@ -442,49 +284,62 @@ async def resolve_and_save(which: str, value: str):
     return title, entity_id
 
 
+async def start_forward(event):
+    global forward_task, live_handler_installed
+    if not STATE.get("rights_confirmed"):
+        await event.respond("⚠️ আগে Confirm File Rights চাপুন বা /rights দিন.")
+        return
+    if not STATE.get("source") or not STATE.get("destination"):
+        await event.respond("⚠️ আগে Source ও Destination সেট করুন.")
+        return
+    if STATE["source"] == STATE["destination"]:
+        await event.respond("❌ Source ও Destination আলাদা হতে হবে.")
+        return
+    if STATE.get("running"):
+        await event.respond("ℹ️ একটি Task ইতিমধ্যে চলছে.")
+        return
+    try:
+        source = await user_client.get_entity(STATE["source"])
+        await user_client.get_entity(STATE["destination"])
+        if live_handler_installed:
+            user_client.remove_event_handler(live_file_handler)
+        user_client.add_event_handler(live_file_handler, events.NewMessage(chats=source))
+        live_handler_installed = True
+        STATE["running"], STATE["paused"] = True, False
+        save_state()
+        forward_task = asyncio.create_task(backfill_worker())
+        await event.respond("🚀 Forwarding started: old-file scan + live monitoring.")
+    except Exception as exc:
+        STATE["running"] = False
+        save_state()
+        await event.respond(f"❌ Could not start: {html.escape(str(exc))}")
+
+
 async def command_handler(event):
     if not is_admin(event):
         return
-
     text = (event.raw_text or "").strip()
     if not text:
         return
-
     if admin_id in pending_input and not text.startswith("/"):
         field = pending_input.pop(admin_id)
         try:
             title, entity_id = await resolve_and_save(field, text)
-            await event.respond(
-                f"✅ {field.title()} set: {title}\nID: {entity_id}",
-                buttons=main_keyboard(),
-            )
+            await event.respond(f"✅ {field.title()} set: {title}\nID: {entity_id}", buttons=main_keyboard())
         except Exception as exc:
             await event.respond(f"❌ Could not resolve channel: {exc}", buttons=main_keyboard())
         return
-
     parts = text.split(maxsplit=1)
     command = parts[0].split("@", 1)[0].lower()
     arg = parts[1].strip() if len(parts) > 1 else ""
-
     if command in ("/start", "/help"):
-        await event.respond(help_text(), parse_mode="html", buttons=main_keyboard())
-        return
-
+        await event.respond(help_text(), parse_mode="html", buttons=main_keyboard()); return
     if command == "/rights":
-        STATE["rights_confirmed"] = True
-        save_state()
-        await event.respond(
-            "✅ Rights confirmation saved. You confirmed that the "
-            "files you process are yours or you have permission to "
-            "redistribute them. This does not grant access to private "
-            "channels or override Telegram restrictions."
-        )
-        return
-
+        STATE["rights_confirmed"] = True; save_state()
+        await event.respond("✅ Rights confirmation saved. Confirm only files you own or are authorized to redistribute."); return
     if command in ("/setsource", "/setdest"):
         if not arg:
-            await event.respond("Usage: " + command + " <channel id or @username>")
-            return
+            await event.respond("Usage: " + command + " <channel id or @username>"); return
         try:
             field = "source" if command == "/setsource" else "destination"
             title, entity_id = await resolve_and_save(field, arg)
@@ -492,270 +347,102 @@ async def command_handler(event):
         except Exception as exc:
             await event.respond(f"❌ Could not resolve channel: {exc}")
         return
-
     if command == "/show":
-        await event.respond(
-            "⚙️ <b>Configuration</b>\n"
-            f"Source: <code>{html.escape(str(STATE.get('source')))}</code>\n"
-            f"Destination: <code>{html.escape(str(STATE.get('destination')))}</code>\n"
-            f"Rights confirmed: {bool(STATE.get('rights_confirmed'))}",
-            parse_mode="html",
-        )
-        return
-
+        await event.respond(f"⚙️ <b>Configuration</b>\nSource: <code>{html.escape(str(STATE['source']))}</code>\nDestination: <code>{html.escape(str(STATE['destination']))}</code>\nRights confirmed: {bool(STATE['rights_confirmed'])}", parse_mode="html"); return
     if command == "/startforward":
-        global forward_task, live_handler_installed
-        if not STATE.get("rights_confirmed"):
-            await event.respond(
-                "⚠️ First use /rights to confirm that you own or are "
-                "authorized to redistribute the files."
-            )
-            return
-        if not STATE.get("source") or not STATE.get("destination"):
-            await event.respond("⚠️ Set source and destination first.")
-            return
-        if STATE["source"] == STATE["destination"]:
-            await event.respond("❌ Source and destination must be different.")
-            return
-        if STATE.get("running"):
-            await event.respond("ℹ️ A task is already running.")
-            return
-
-        try:
-            source = await user_client.get_entity(STATE["source"])
-            # Check destination access before starting.
-            await user_client.get_entity(STATE["destination"])
-            STATE["running"] = True
-            STATE["paused"] = False
-            save_state()
-
-            if not live_handler_installed:
-                user_client.add_event_handler(
-                    live_file_handler,
-                    events.NewMessage(chats=source),
-                )
-                live_handler_installed = True
-
-            forward_task = asyncio.create_task(backfill_worker())
-            await event.respond(
-                "🚀 Forwarding started.\n"
-                "Old-file scan + live monitoring are active."
-            )
-        except Exception as exc:
-            STATE["running"] = False
-            save_state()
-            await event.respond(f"❌ Could not start: {exc}")
-        return
-
+        await start_forward(event); return
     if command == "/pause":
-        if not STATE.get("running"):
-            await event.respond("ℹ️ No active task.")
-        else:
-            STATE["paused"] = True
-            save_state()
-            await event.respond("⏸️ Processing paused.")
-        return
-
+        if STATE.get("running"):
+            STATE["paused"] = True; save_state(); msg = "⏸️ Processing paused."
+        else: msg = "ℹ️ No active task."
+        await event.respond(msg); return
     if command == "/resume":
-        if not STATE.get("running"):
-            await event.respond("ℹ️ No active task.")
-        else:
-            STATE["paused"] = False
-            save_state()
-            await event.respond("▶️ Processing resumed.")
-        return
-
+        if STATE.get("running"):
+            STATE["paused"] = False; save_state(); msg = "▶️ Processing resumed."
+        else: msg = "ℹ️ No active task."
+        await event.respond(msg); return
     if command == "/stop":
-        STATE["running"] = False
-        STATE["paused"] = False
-        save_state()
-        await event.respond("⏹️ Stop requested. Current transfer will finish first.")
-        return
-
+        STATE["running"] = STATE["paused"] = False; save_state()
+        await event.respond("⏹ Stop requested. Current transfer may finish first."); return
     if command == "/status":
-        status = (
-            "RUNNING" if STATE.get("running") and not STATE.get("paused")
-            else "PAUSED" if STATE.get("paused")
-            else "STOPPED"
-        )
-        await event.respond(
-            f"📊 <b>Status:</b> {status}\n"
-            f"📥 Source: <code>{html.escape(str(STATE.get('source')))}</code>\n"
-            f"📤 Destination: <code>{html.escape(str(STATE.get('destination')))}</code>\n"
-            f"✅ Processed: {len(STATE.get('processed', []))}",
-            parse_mode="html",
-        )
-        return
-
+        status = "RUNNING" if STATE.get("running") and not STATE.get("paused") else "PAUSED" if STATE.get("paused") else "STOPPED"
+        await event.respond(f"📊 <b>Status:</b> {status}\n📥 Source: <code>{html.escape(str(STATE['source']))}</code>\n📤 Destination: <code>{html.escape(str(STATE['destination']))}</code>\n✅ Processed: {len(STATE['processed'])}", parse_mode="html"); return
     await event.respond("Unknown command. Send /help.")
 
 
 async def callback_handler(event):
     if event.sender_id != admin_id:
-        await event.answer("Not authorized", alert=True)
-        return
-
+        await event.answer("Not authorized", alert=True); return
     action = event.data.decode("utf-8", errors="ignore")
     await event.answer()
-
     if action == "set_source":
-        pending_input[admin_id] = "source"
-        await event.respond("📥 Source Channel ID বা @username পাঠান:")
-        return
+        pending_input[admin_id] = "source"; await event.respond("📥 Source Channel ID বা @username পাঠান:"); return
     if action == "set_dest":
-        pending_input[admin_id] = "destination"
-        await event.respond("📤 Destination Channel ID বা @username পাঠান:")
-        return
+        pending_input[admin_id] = "destination"; await event.respond("📤 Destination Channel ID বা @username পাঠান:"); return
     if action == "rights":
-        STATE["rights_confirmed"] = True
-        save_state()
-        await event.edit("✅ File rights confirmation saved.", buttons=main_keyboard())
-        return
-    if action == "show":
-        await event.edit(
-            "⚙️ <b>Configuration</b>\n"
-            f"Source: <code>{html.escape(str(STATE.get('source')))}</code>\n"
-            f"Destination: <code>{html.escape(str(STATE.get('destination')))}</code>\n"
-            f"Rights confirmed: {bool(STATE.get('rights_confirmed'))}",
-            parse_mode="html", buttons=main_keyboard(),
-        )
-        return
+        STATE["rights_confirmed"] = True; save_state()
+        await event.edit("✅ File rights confirmation saved.", buttons=main_keyboard()); return
     if action == "help":
-        await event.edit(help_text(), parse_mode="html", buttons=main_keyboard())
-        return
+        await event.edit(help_text(), parse_mode="html", buttons=main_keyboard()); return
+    if action == "show":
+        await event.edit(f"⚙️ <b>Configuration</b>\nSource: <code>{html.escape(str(STATE['source']))}</code>\nDestination: <code>{html.escape(str(STATE['destination']))}</code>\nRights confirmed: {bool(STATE['rights_confirmed'])}", parse_mode="html", buttons=main_keyboard()); return
     if action == "status":
         status = "RUNNING" if STATE.get("running") and not STATE.get("paused") else "PAUSED" if STATE.get("paused") else "STOPPED"
-        await event.edit(
-            f"📊 <b>Status:</b> {status}\n"
-            f"📥 Source: <code>{html.escape(str(STATE.get('source')))}</code>\n"
-            f"📤 Destination: <code>{html.escape(str(STATE.get('destination')))}</code>\n"
-            f"✅ Processed: {len(STATE.get('processed', []))}",
-            parse_mode="html", buttons=main_keyboard(),
-        )
-        return
+        await event.edit(f"📊 <b>Status:</b> {status}\n📥 Source: <code>{html.escape(str(STATE['source']))}</code>\n📤 Destination: <code>{html.escape(str(STATE['destination']))}</code>\n✅ Processed: {len(STATE['processed'])}", parse_mode="html", buttons=main_keyboard()); return
     if action == "start":
-        if not STATE.get("rights_confirmed"):
-            await event.edit("⚠️ আগে Confirm File Rights চাপুন।", buttons=main_keyboard())
-            return
-        if not STATE.get("source") or not STATE.get("destination"):
-            await event.edit("⚠️ আগে Source ও Destination সেট করুন।", buttons=main_keyboard())
-            return
-        if STATE["source"] == STATE["destination"]:
-            await event.edit("❌ Source ও Destination আলাদা হতে হবে।", buttons=main_keyboard())
-            return
-        if STATE.get("running"):
-            await event.edit("ℹ️ Task ইতিমধ্যে চলছে।", buttons=main_keyboard())
-            return
-        try:
-            source_entity = await user_client.get_entity(STATE["source"])
-            await user_client.get_entity(STATE["destination"])
-            STATE["running"] = True
-            STATE["paused"] = False
-            save_state()
-            if not live_handler_installed:
-                user_client.add_event_handler(live_file_handler, events.NewMessage(chats=source_entity))
-                globals()["live_handler_installed"] = True
-            globals()["forward_task"] = asyncio.create_task(backfill_worker())
-            await event.edit("🚀 Forwarding started: old-file scan + live monitoring.", buttons=main_keyboard())
-        except Exception as exc:
-            STATE["running"] = False
-            save_state()
-            await event.edit(f"❌ Start failed: {html.escape(str(exc))}", buttons=main_keyboard())
-        return
+        class Adapter:
+            async def respond(self, message): await event.edit(message, buttons=main_keyboard())
+        await start_forward(Adapter()); return
     if action == "pause":
         if STATE.get("running"):
-            STATE["paused"] = True
-            save_state()
-            msg = "⏸ Processing paused."
-        else:
-            msg = "ℹ️ No active task."
-        await event.edit(msg, buttons=main_keyboard())
-        return
+            STATE["paused"] = True; save_state(); msg = "⏸ Processing paused."
+        else: msg = "ℹ️ No active task."
+        await event.edit(msg, buttons=main_keyboard()); return
     if action == "resume":
         if STATE.get("running"):
-            STATE["paused"] = False
-            save_state()
-            msg = "▶️ Processing resumed."
-        else:
-            msg = "ℹ️ No active task."
-        await event.edit(msg, buttons=main_keyboard())
-        return
+            STATE["paused"] = False; save_state(); msg = "▶️ Processing resumed."
+        else: msg = "ℹ️ No active task."
+        await event.edit(msg, buttons=main_keyboard()); return
     if action == "stop":
-        STATE["running"] = False
-        STATE["paused"] = False
-        save_state()
-        await event.edit("⏹ Stop requested. Current transfer may finish first.", buttons=main_keyboard())
-        return
+        STATE["running"] = STATE["paused"] = False; save_state()
+        await event.edit("⏹ Stop requested. Current transfer may finish first.", buttons=main_keyboard()); return
 
 
 async def main():
     global user_client, bot_client
-
-    load_state()
-    # A previous hosting crash/restart cannot resume an in-memory task.
-    # Clear stale flags so the panel reports STOPPED until Start is pressed.
-    STATE["running"] = False
-    STATE["paused"] = False
-    save_state()
     setup_config()
-    bot_token = BOT_TOKEN
-
-    user_client = TelegramClient(
-        StringSession(SESSION_STRING_VALUE),
-        CONFIG["api_id"],
-        CONFIG["api_hash"],
-        flood_sleep_threshold=60,
-    )
-    bot_client = TelegramClient(
-        BOT_SESSION,
-        CONFIG["api_id"],
-        CONFIG["api_hash"],
-        flood_sleep_threshold=60,
-    )
-
-    print("\nConnecting Telegram User Account from saved StringSession...")
+    load_state()
+    # A restarted worker has no active asyncio task; don't claim it is running.
+    STATE["running"] = STATE["paused"] = False
+    save_state()
+    user_client = TelegramClient(StringSession(CONFIG["session_string"]), CONFIG["api_id"],
+                                 CONFIG["api_hash"], flood_sleep_threshold=60)
+    bot_client = TelegramClient("tzsmx_control_bot", CONFIG["api_id"],
+                                CONFIG["api_hash"], flood_sleep_threshold=60)
+    log.info("Connecting Telegram user account...")
     await user_client.connect()
     if not await user_client.is_user_authorized():
-        raise SystemExit("SESSION_STRING is invalid or expired. Generate a fresh Telethon StringSession and update the hosting configuration.")
+        raise SystemExit("SESSION_STRING is invalid or expired. Generate a fresh user StringSession.")
     me = await user_client.get_me()
     if getattr(me, "bot", False):
-        raise SystemExit("SESSION_STRING belongs to a bot account. Generate a StringSession by logging in with your personal Telegram user account.")
-    print(f"User session ready: {me.first_name} (ID: {me.id})")
-
-    print("Connecting Telegram Control Bot...")
-    await bot_client.start(bot_token=bot_token)
+        raise SystemExit("SESSION_STRING must belong to your own Telegram user account, not a bot account.")
+    log.info("User session ready: %s (ID: %s)", me.first_name, me.id)
+    await bot_client.start(bot_token=CONFIG["bot_token"])
     bot_me = await bot_client.get_me()
-    print(f"Control bot ready: @{bot_me.username or bot_me.id}")
-
-    bot_client.add_event_handler(
-        command_handler,
-        events.NewMessage(incoming=True),
-    )
-    bot_client.add_event_handler(
-        callback_handler,
-        events.CallbackQuery(),
-    )
-
-    await admin_send(
-        f"💎 <b>{APP_NAME}</b>\n"
-        "Control bot is online.\n\n"
-        "Use the buttons below to control the forwarder.",
-        parse_mode="html",
-        buttons=main_keyboard(),
-    )
-
-    print("\nTZSMX is online. Control it through your Telegram bot.")
-    await asyncio.gather(
-        user_client.run_until_disconnected(),
-        bot_client.run_until_disconnected(),
-    )
+    log.info("Control bot ready: @%s", bot_me.username or bot_me.id)
+    bot_client.add_event_handler(command_handler, events.NewMessage(incoming=True))
+    bot_client.add_event_handler(callback_handler, events.CallbackQuery())
+    await admin_send(f"💎 <b>{APP_NAME}</b>\nControl bot is online.\n\nUse the buttons below.",
+                      parse_mode="html", buttons=main_keyboard())
+    log.info("TZSMX is online. Control it through Telegram.")
+    await asyncio.gather(user_client.run_until_disconnected(), bot_client.run_until_disconnected())
 
 
 if __name__ == "__main__":
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
-        print("\nTZSMX stopped.")
-    except Exception as exc:
-        log.exception("Fatal startup error: %s", exc)
-        sys.exit(1)
+        log.info("TZSMX stopped.")
+    except Exception:
+        log.exception("Fatal startup error")
+        raise
